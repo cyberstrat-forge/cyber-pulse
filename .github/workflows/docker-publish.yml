@@ -57,6 +57,11 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
+          # Aliyun ACR 个人版不支持 OCI 1.1 attestation manifest
+          # （denied: unknown manifest class for application/vnd.oci.empty.v1+json），
+          # 关闭 provenance/sbom 证明生成
+          provenance: false
+          sbom: false
           tags: |
             ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/${{ env.IMAGE_NAME }}:${{ steps.version.outputs.version }}
             ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/${{ env.IMAGE_NAME }}:latest
