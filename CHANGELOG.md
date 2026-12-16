@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.8] - 2026-12-16
+
+### Fixed
+
+- 质量检查 invalid pattern 仅匹配正文头部，避免正文引用误杀（#136）
+  - `INVALID_CONTENT_PATTERNS` 由全正文子串匹配改为仅匹配正文前 500 字符（`INVALID_PATTERN_HEAD_CHARS`）
+  - 错误页/JS challenge 横幅总在页面顶部，短错误页仍由长度规则（≥500 chars / ≥50 words）把关
+  - 安全研究文章正文引用 "access denied"、"404 Not Found" 等短语不再被判为错误页 REJECTED
+
 ## [1.10.7] - 2026-08-11
 
 ### Fixed
