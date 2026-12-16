@@ -31,6 +31,12 @@ INVALID_CONTENT_PATTERNS = [
     "Warning: Target URL returned error",
 ]
 
+# Error/challenge banners appear at the top of the page, while real
+# articles may legitimately quote these phrases mid-text (e.g. security
+# write-ups describing an "access denied" response). Only patterns
+# within the head of the body count as invalid.
+INVALID_PATTERN_HEAD_CHARS = 500
+
 
 @dataclass
 class QualityCheckResult:
@@ -132,14 +138,18 @@ class ContentQualityService:
         return similarity > TITLE_SIMILARITY_THRESHOLD
 
     def _has_invalid_pattern(self, body: str | None) -> bool:
-        """Check if body contains invalid content pattern."""
+        """Check if body head contains invalid content pattern.
+
+        Only the first INVALID_PATTERN_HEAD_CHARS chars are checked:
+        error/challenge page banners sit at the top, whereas a phrase
+        like "access denied" appearing deeper in a long article is
+        legitimate prose, not a failure page.
+        """
         if not body:
             return False
 
-        body_lower = body.lower()
-        return any(
-            pattern.lower() in body_lower for pattern in INVALID_CONTENT_PATTERNS
-        )
+        head = body[:INVALID_PATTERN_HEAD_CHARS].lower()
+        return any(pattern.lower() in head for pattern in INVALID_CONTENT_PATTERNS)
 
 
 def needs_full_fetch(item) -> bool:

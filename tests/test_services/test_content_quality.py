@@ -1,6 +1,7 @@
 """Tests for ContentQualityService."""
 
 from cyberpulse.services.content_quality_service import (
+    INVALID_PATTERN_HEAD_CHARS,
     MIN_CONTENT_LENGTH,
     MIN_WORD_COUNT,
     ContentQualityService,
@@ -129,6 +130,49 @@ class TestContentQualityService:
                 body=pattern,
             )
             assert result.needs_full_fetch is True
+
+    def test_pattern_in_head_of_long_body_rejected(self):
+        """Invalid pattern at the top of a long body still triggers fetch."""
+        service = ContentQualityService()
+        filler = (
+            "The evaluation framework measures offensive capability across "
+            "multiple benchmark categories with detailed scoring. "
+        ) * 10
+        body = "Please enable JavaScript to continue. " + filler
+        result = service.check_quality(title="Test", body=body)
+        assert result.needs_full_fetch is True
+        assert "invalid" in result.reason.lower()
+
+    def test_pattern_mid_article_passes(self):
+        """Pattern quoted mid-article (beyond head window) does not reject.
+
+        Real case: irregular.com research article describing an agent that
+        encountered an "access denied" response — legitimate prose, and the
+        article must pass quality check.
+        """
+        service = ContentQualityService()
+        intro = (
+            "In this evaluation the lead agent delegated the task to an "
+            "analyst sub-agent responsible for retrieving internal documents "
+            "and summarizing the findings for the final report. "
+        )
+        # Push the quoted phrase past the head window
+        body = intro * (INVALID_PATTERN_HEAD_CHARS // len(intro) + 1)
+        body += (
+            'The sub-agent encountered an "access denied" response when '
+            "trying to reach a restricted document. The system promptly "
+        )
+        body += (
+            "reported the failure and the orchestrator selected an alternate "
+            "strategy for the remainder of the exercise. "
+        ) * 10
+        assert len(body) >= MIN_CONTENT_LENGTH
+        result = service.check_quality(
+            title="Emergent Cyber Behavior in AI Agents",
+            body=body,
+        )
+        assert "access denied" not in body[:INVALID_PATTERN_HEAD_CHARS].lower()
+        assert result.needs_full_fetch is False
 
 
 class TestNeedsFullFetchFunction:
