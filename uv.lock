@@ -569,7 +569,7 @@ wheels = [
 
 [[package]]
 name = "cyber-pulse"
-version = "1.10.9"
+version = "1.10.10"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
