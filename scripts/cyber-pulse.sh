@@ -874,12 +874,15 @@ cmd_upgrade() {
         print_step "获取最新版本信息..."
 
         local version_info
-        version_info=$(bash "$UPGRADE_DIR/check-update.sh" 2>/dev/null) || {
+        # check-update.sh 非 --json 模式输出美化横幅（LATEST_VERSION= 在其
+        # 内部已被消费），直接 grep 会因 set -e + pipefail 静默退出；
+        # 改用 --json 结构化输出解析
+        version_info=$(bash "$UPGRADE_DIR/check-update.sh" --json 2>/dev/null) || {
             print_warning "无法检查版本更新，可能是网络问题"
         }
 
         if [[ -n "$version_info" ]]; then
-            target_version=$(echo "$version_info" | grep "^LATEST_VERSION=" | cut -d= -f2)
+            target_version=$(echo "$version_info" | jq -r '.latest_version // empty' 2>/dev/null || true)
         fi
 
         if [[ -z "$target_version" ]]; then
