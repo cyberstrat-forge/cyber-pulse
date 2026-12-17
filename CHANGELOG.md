@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.9] - 2026-12-17
+
+### Fixed
+
+- RSS 采集 WAF/anti-bot 救援 + 现代化浏览器 UA（#140）
+  - `DEFAULT_USER_AGENT` Chrome/120 → Chrome/155：WAF 封锁过旧浏览器 UA（实测 genai.owasp.org Chrome/120→403、Chrome/131+→200），测试锚定 Chrome 主版本 ≥ 131 防止回退
+  - `rss_discovery` 硬编码同款旧 UA 改为共享 `http_headers` 常量（单一事实来源）
+  - `JinaAIClient.fetch_raw()`：`X-Return-Format: text` 返回原始文档；错误模式仅检查 Jina 警告前缀，避免安全资讯正文引用 "403 Forbidden"/"Access Denied" 被误判（#136 同源问题）
+  - `RSSConnector` 直连 403/429 → Jina 救援获取原始 RSS XML → feedparser 正常解析；救援失败抛 `ConnectorError`（冻结链路不变）；与全文采集共享 20 RPM Redis 分布式限流
+
 ## [1.10.8] - 2026-12-16
 
 ### Fixed
