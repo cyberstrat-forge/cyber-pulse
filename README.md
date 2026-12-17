@@ -402,7 +402,7 @@ cat .version
 ```bash
 uv run ruff check src/ tests/     # Lint
 uv run mypy src/                  # 类型检查
-uv run pytest                      # 测试
+uv run pytest                      # 测试（部署机需显式指定 TEST_DATABASE_URL，见 CLAUDE.md）
 ```
 
 ## 文档

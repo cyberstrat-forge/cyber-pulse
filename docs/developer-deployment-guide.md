@@ -310,8 +310,8 @@ curl http://localhost:8000/health
 测试套件会自动使用部署环境的数据库配置：
 
 ```bash
-# 运行所有测试
-uv run pytest tests/
+# 运行所有测试（部署机需显式指定测试库，避免触碰生产 PostgreSQL）
+TEST_DATABASE_URL=postgresql://cyberpulse:<password>@localhost:5432/cyberpulse_test uv run pytest tests/
 
 # 运行特定测试
 uv run pytest tests/test_services/ -v
