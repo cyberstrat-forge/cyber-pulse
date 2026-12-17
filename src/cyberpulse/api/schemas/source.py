@@ -39,6 +39,10 @@ class SourceBase(BaseModel):
 class SourceCreate(SourceBase):
     """Schema for creating a new source."""
 
+    needs_full_fetch: bool = Field(
+        False, description="Whether full text fetch is needed"
+    )
+
     model_config = {
         "json_schema_extra": {
             "example": {
@@ -66,6 +70,9 @@ class SourceUpdate(BaseModel):
     pending_review: bool | None = Field(None, description="Whether source is pending review")
     review_reason: str | None = Field(None, description="Reason for review")
     schedule_interval: int | None = Field(None, description="Ingest interval in seconds", ge=300)
+    needs_full_fetch: bool | None = Field(
+        None, description="Whether full text fetch is needed"
+    )
     config: dict[str, Any] | None = Field(None, description="Connector configuration")
 
     model_config = {

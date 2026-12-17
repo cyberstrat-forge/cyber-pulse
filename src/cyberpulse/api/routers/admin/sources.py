@@ -33,6 +33,7 @@ from ....models import (
     SourceStatus,
     SourceTier,
 )
+from ....services.connector_factory import CONNECTOR_REGISTRY
 from ....services.source_quality_validator import SourceQualityValidator
 from ....services.web_connector import WebScraperConnector
 from ....tasks.import_tasks import process_import_job
@@ -60,6 +61,16 @@ router = APIRouter()
 
 # source_id format: src_{8 hex chars}
 SOURCE_ID_PATTERN = re.compile(r"^src_[a-f0-9]{8}$")
+
+# URL 变更检测：按连接器类型取配置中的 URL 键
+# （曾只认 feed_url，web 的 base_url / youtube 的 channel_url 变更不触发重采）
+URL_CONFIG_KEY_BY_TYPE = {
+    "rss": "feed_url",
+    "api": "base_url",
+    "web": "base_url",
+    "youtube": "channel_url",
+    "media": "feed_url",
+}
 
 
 def validate_source_id(source_id: str) -> None:
@@ -93,6 +104,20 @@ def validate_status(status: str) -> SourceStatus:
             status_code=422,
             detail=f"Invalid status '{status}'. Must be one of: {valid_statuses}"
         )
+
+
+def validate_connector_type(connector_type: str) -> str:
+    """Validate connector_type against the registry (normalized to lowercase)."""
+    normalized = connector_type.lower()
+    if normalized not in CONNECTOR_REGISTRY:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Invalid connector_type '{connector_type}'. "
+                f"Must be one of: {list(CONNECTOR_REGISTRY)}"
+            ),
+        )
+    return normalized
 
 
 def build_source_response(source: Source, extra_warnings: list[str] | None = None) -> SourceResponse:
@@ -277,6 +302,7 @@ async def create_source(
         score=score,
         status=SourceStatus.ACTIVE,
         config=source.config or {},
+        needs_full_fetch=source.needs_full_fetch,
         pending_review=pending_review,
         review_reason=review_reason,
         content_type=content_type,
@@ -588,17 +614,23 @@ async def update_source(
     if not source:
         raise HTTPException(status_code=404, detail=f"Source not found: {source_id}")
 
-    # Detect URL change before updating
+    # Detect URL change before updating（按连接器类型取 URL 键）
     url_changed = False
     if update.config is not None:
-        old_feed_url = source.config.get("feed_url") if source.config else None
-        new_feed_url = update.config.get("feed_url") if update.config else None
-        if old_feed_url != new_feed_url:
+        effective_type = (
+            update.connector_type or source.connector_type or "rss"
+        ).lower()
+        url_key = URL_CONFIG_KEY_BY_TYPE.get(effective_type, "feed_url")
+        old_url = (source.config or {}).get(url_key)
+        new_url = update.config.get(url_key)
+        if old_url != new_url:
             url_changed = True
             logger.info(
-                f"URL change detected for source {source_id}: "
-                f"{old_feed_url} -> {new_feed_url}"
+                f"URL change detected for source {source_id} ({url_key}): "
+                f"{old_url} -> {new_url}"
             )
+
+    previous_status = source.status
 
     if update.name is not None:
         source.name = update.name
@@ -608,8 +640,28 @@ async def update_source(
         source.score = update.score
     if update.status is not None:
         source.status = validate_status(update.status)
+    if update.connector_type is not None:
+        source.connector_type = validate_connector_type(update.connector_type)
+    if update.pending_review is not None:
+        source.pending_review = update.pending_review
+    if update.review_reason is not None:
+        source.review_reason = update.review_reason
+    if update.schedule_interval is not None:
+        source.schedule_interval = update.schedule_interval
+    if update.needs_full_fetch is not None:
+        source.needs_full_fetch = update.needs_full_fetch
     if update.config is not None:
         source.config = update.config
+
+    # 解冻（FROZEN→ACTIVE）时重置失败计数：残留计数会让源在
+    # diagnose 中持续显示 unhealthy（直到首次采集成功）
+    if (
+        previous_status == SourceStatus.FROZEN
+        and source.status == SourceStatus.ACTIVE
+    ):
+        source.consecutive_failures = 0
+        source.last_error_at = None
+        source.last_error_message = None
 
     db.commit()
     db.refresh(source)
@@ -687,6 +739,8 @@ async def test_source(
         return await _test_youtube_source(source)
     elif source.connector_type == "web":
         return await _test_web_source(source)
+    elif source.connector_type == "api":
+        return await _test_api_source(source)
 
     # RSS 等类型使用 feed_url
     feed_url = config.get("feed_url")
@@ -787,6 +841,86 @@ async def _test_web_source(source: Source) -> TestResult:
             error_type="connection",
             error_message=str(e),
             suggestion="检查 URL 是否正确，确认网络连接",
+        )
+
+
+async def _test_api_source(source: Source) -> TestResult:
+    """测试 API 源：GET base_url，JSON 数组长度作为命中数。"""
+    source_id = source.source_id
+    config = source.config or {}
+    base_url = config.get("base_url")
+
+    if not base_url:
+        return TestResult(
+            source_id=source_id,
+            test_result="failed",
+            error_type="config",
+            error_message="No base_url configured for this source",
+            suggestion="Configure base_url in source config",
+        )
+
+    try:
+        start_time = time.time()
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            response = await client.get(
+                base_url,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; CyberPulse/1.0)"},
+            )
+            response.raise_for_status()
+        elapsed_ms = int((time.time() - start_time) * 1000)
+
+        items_found = 0
+        try:
+            data = response.json()
+            items_found = len(data) if isinstance(data, list) else 1
+        except Exception:
+            # 非 JSON 响应：连通性通过，但无法统计条目
+            items_found = 0
+
+        logger.info(
+            f"API source {source_id} test passed: "
+            f"{items_found} items, {elapsed_ms}ms"
+        )
+        return TestResult(
+            source_id=source_id,
+            test_result="success",
+            response_time_ms=elapsed_ms,
+            items_found=items_found,
+            last_modified=None,
+        )
+
+    except httpx.TimeoutException:
+        logger.warning(f"API source {source_id} test failed: connection timeout")
+        return TestResult(
+            source_id=source_id,
+            test_result="failed",
+            error_type="timeout",
+            error_message="Connection timeout after 30s",
+            suggestion="检查网络连接或增加超时时间",
+        )
+    except httpx.HTTPStatusError as e:
+        status = e.response.status_code
+        logger.warning(f"API source {source_id} test failed: HTTP {status}")
+        suggestion_map = {
+            403: "检查 API 鉴权配置或反爬策略",
+            404: "API 地址已失效，检查 base_url",
+            429: "降低采集频率，添加请求间隔",
+        }
+        return TestResult(
+            source_id=source_id,
+            test_result="failed",
+            error_type=f"http_{status}",
+            error_message=f"HTTP {status}: {e.response.reason_phrase}",
+            suggestion=suggestion_map.get(status, "检查 API 地址与网络连接"),
+        )
+    except httpx.RequestError as e:
+        logger.warning(f"API source {source_id} test failed: {type(e).__name__}: {e}")
+        return TestResult(
+            source_id=source_id,
+            test_result="failed",
+            error_type="network_error",
+            error_message=f"{type(e).__name__}: {e}",
+            suggestion="检查网络连接",
         )
 
 
@@ -973,6 +1107,8 @@ async def validate_source_quality(
         return await _validate_youtube_source(source, db)
     elif source.connector_type == "web":
         return await _validate_web_source(source, db)
+    elif source.connector_type == "api":
+        return await _validate_api_source(source, db)
 
     # RSS 源验证
     feed_url = config.get("feed_url")
@@ -1055,6 +1191,66 @@ async def _validate_web_source(source: Source, db: Session) -> ValidationRespons
             avg_content_length=0,
             rejection_reason=f"Validation error: {str(e)}",
             samples_analyzed=0,
+        )
+
+
+async def _validate_api_source(source: Source, db: Session) -> ValidationResponse:
+    """验证 API 源：连通性 + JSON 可解析性。"""
+    source_id = source.source_id
+    config = source.config or {}
+    base_url = config.get("base_url")
+
+    if not base_url:
+        return ValidationResponse(
+            source_id=source_id,
+            is_valid=False,
+            content_type="unknown",
+            sample_completeness=0.0,
+            avg_content_length=0,
+            rejection_reason="No base_url configured for this source",
+        )
+
+    try:
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            response = await client.get(
+                base_url,
+                headers={"User-Agent": "Mozilla/5.0 (compatible; CyberPulse/1.0)"},
+            )
+            response.raise_for_status()
+
+        data = response.json()  # 非 JSON 抛异常 → 走 invalid 分支
+        samples = len(data) if isinstance(data, list) else 1
+        avg_len = len(response.text)
+
+        source.content_type = "api"
+        source.avg_content_length = avg_len
+        source.pending_review = False
+        source.review_reason = None
+        db.commit()
+        logger.info(f"API source {source_id} validation passed: {samples} items")
+
+        return ValidationResponse(
+            source_id=source_id,
+            is_valid=True,
+            content_type="api",
+            sample_completeness=1.0,
+            avg_content_length=avg_len,
+            rejection_reason=None,
+            samples_analyzed=samples,
+        )
+
+    except Exception as e:
+        logger.warning(f"API source {source_id} validation failed: {e}")
+        source.pending_review = True
+        source.review_reason = f"Validation error: {str(e)[:100]}"
+        db.commit()
+        return ValidationResponse(
+            source_id=source_id,
+            is_valid=False,
+            content_type="unknown",
+            sample_completeness=0.0,
+            avg_content_length=0,
+            rejection_reason=f"Validation error: {str(e)}",
         )
 
 

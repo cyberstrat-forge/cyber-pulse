@@ -565,7 +565,7 @@ cmd_sources_create() {
     local data
 
     # 根据 connector_type 使用不同的 config key
-    if [[ "$connector_type" == "web" ]]; then
+    if [[ "$connector_type" == "web" || "$connector_type" == "api" ]]; then
         # Web 使用 base_url，透传 --config 的 link_pattern 等
         if [[ -n "$config_json" ]]; then
             data=$(jq -n \
@@ -651,6 +651,9 @@ cmd_sources_update() {
         if [[ "$connector_type" == "youtube" ]]; then
             # YouTube 使用 channel_url
             data=$(echo "$data" | jq --arg v "$url_value" '.config = (.config // {}) + {channel_url: $v}')
+        elif [[ "$connector_type" == "web" || "$connector_type" == "api" ]]; then
+            # Web/API 使用 base_url（曾误写 feed_url）
+            data=$(echo "$data" | jq --arg v "$url_value" '.config = (.config // {}) + {base_url: $v}')
         else
             # RSS 等类型使用 feed_url
             data=$(echo "$data" | jq --arg v "$url_value" '.config = (.config // {}) + {feed_url: $v}')

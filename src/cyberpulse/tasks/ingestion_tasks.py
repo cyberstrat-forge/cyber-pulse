@@ -176,6 +176,7 @@ def ingest_source(source_id: str, job_id: str | None = None) -> None:
 
         # Reset failure count on success
         source.consecutive_failures = 0
+        source.last_error_message = None
 
         if not items_data:
             logger.info(f"No items fetched from source: {source.name}")
@@ -330,6 +331,7 @@ def ingest_source(source_id: str, job_id: str | None = None) -> None:
                     )
                     source.config["feed_url"] = new_feed_url
                     source.consecutive_failures = 0
+                    source.last_error_message = None
                     db.commit()
                     return
             except Exception as discover_error:
@@ -342,6 +344,7 @@ def ingest_source(source_id: str, job_id: str | None = None) -> None:
             # Now update failure tracking
             source.consecutive_failures = (source.consecutive_failures or 0) + 1
             source.last_error_at = datetime.now(UTC).replace(tzinfo=None)
+            source.last_error_message = str(e)[:255]
 
             # Check if should freeze
             if source.consecutive_failures >= settings.max_consecutive_failures:
