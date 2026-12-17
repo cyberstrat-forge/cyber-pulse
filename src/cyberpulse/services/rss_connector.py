@@ -12,6 +12,7 @@ import httpx
 from .base import SSRFError, validate_url_for_ssrf
 from .connector_service import BaseConnector, ConnectorError
 from .http_headers import get_browser_headers
+from .jina_client import JinaAIClient
 
 logger = logging.getLogger(__name__)
 
@@ -19,8 +20,11 @@ logger = logging.getLogger(__name__)
 @dataclass
 class FetchResult:
     """RSS 采集结果"""
+
     items: list[dict[str, Any]]
-    redirect_info: dict[str, Any] | None = None  # {"original_url": "...", "final_url": "...", "status_code": 301}
+    redirect_info: dict[str, Any] | None = (
+        None  # {"original_url": "...", "final_url": "...", "status_code": 301}
+    )
 
 
 class RSSConnector(BaseConnector):
@@ -32,6 +36,8 @@ class RSSConnector(BaseConnector):
 
     MAX_ITEMS = 50
     REQUIRED_CONFIG_KEYS = ["feed_url"]
+    # WAF/anti-bot 触发 Jina AI 救援（Level 2）的状态码
+    RESCUE_STATUS_CODES = (403, 429)
 
     def validate_config(self) -> bool:
         """Validate that feed_url is present in config.
@@ -81,22 +87,30 @@ class RSSConnector(BaseConnector):
                     headers=get_browser_headers(),
                 )
 
-                # Validate the final URL (in case of redirects)
-                final_url = str(response.url)
-                if final_url != feed_url:
-                    try:
-                        validate_url_for_ssrf(final_url)
-                    except SSRFError as e:
-                        raise ConnectorError(
-                            f"RSS feed redirect to blocked URL: {e}"
-                        ) from e
+                rescued = False
+                if response.status_code in self.RESCUE_STATUS_CODES:
+                    # WAF/anti-bot 拦截：经 Jina AI Reader 获取原始文档
+                    content = await self._rescue_via_jina(
+                        feed_url, response.status_code
+                    )
+                    rescued = True
+                else:
+                    # Validate the final URL (in case of redirects)
+                    final_url = str(response.url)
+                    if final_url != feed_url:
+                        try:
+                            validate_url_for_ssrf(final_url)
+                        except SSRFError as e:
+                            raise ConnectorError(
+                                f"RSS feed redirect to blocked URL: {e}"
+                            ) from e
 
-                response.raise_for_status()
-                content = response.content
+                    response.raise_for_status()
+                    content = response.content
 
-            # 检测永久重定向
+            # 检测永久重定向（救援路径无直连响应，跳过）
             redirect_info = None
-            if response.history:
+            if not rescued and response.history:
                 for hist in response.history:
                     if hist.status_code in (301, 308):
                         redirect_info = {
@@ -158,6 +172,45 @@ class RSSConnector(BaseConnector):
                 continue
 
         return FetchResult(items=items, redirect_info=redirect_info)
+
+    async def _rescue_via_jina(self, feed_url: str, status_code: int) -> str:
+        """通过 Jina AI Reader 救援被 WAF/anti-bot 拦截的 feed（Level 2）。
+
+        使用 X-Return-Format: text 获取原始 RSS 文档（绕过源站 WAF），
+        可直接交给 feedparser 解析；与全文采集的 Level 1/Level 2 策略
+        共享同一 Jina 客户端与 20 RPM 分布式限流。
+
+        Args:
+            feed_url: 原始 feed 地址（已通过 SSRF 校验）。
+            status_code: 直连被拦截的状态码（403/429）。
+
+        Returns:
+            原始 RSS 文档内容。
+
+        Raises:
+            ConnectorError: 救援失败（保持原有失败/冻结链路不变）。
+        """
+        logger.warning(
+            f"RSS feed '{feed_url}' blocked (HTTP {status_code}), trying Jina AI rescue"
+        )
+        try:
+            result = await JinaAIClient().fetch_raw(feed_url)
+        except Exception as e:
+            raise ConnectorError(
+                f"Failed to fetch RSS feed '{feed_url}': "
+                f"HTTP {status_code}; Jina rescue error: {e}"
+            ) from e
+
+        if not result.success:
+            raise ConnectorError(
+                f"Failed to fetch RSS feed '{feed_url}': "
+                f"HTTP {status_code}; Jina rescue failed: {result.error}"
+            )
+
+        logger.info(
+            f"Jina AI rescue succeeded for '{feed_url}' ({len(result.content)} chars)"
+        )
+        return result.content
 
     def _parse_entry(self, entry: Any) -> dict[str, Any] | None:
         """Parse a single RSS entry into standardized format.

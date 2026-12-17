@@ -8,6 +8,8 @@ from urllib.parse import urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
 
+from .http_headers import DEFAULT_USER_AGENT as SHARED_USER_AGENT
+
 logger = logging.getLogger(__name__)
 
 
@@ -36,11 +38,8 @@ class RSSDiscoveryService:
         r"comments\.rss",
     ]
 
-    DEFAULT_USER_AGENT = (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/120.0.0.0 Safari/537.36"
-    )
+    # 与 http_headers 共享单一事实来源（避免各自硬编码过期 UA 被 WAF 封锁）
+    DEFAULT_USER_AGENT = SHARED_USER_AGENT
     TIMEOUT = 15.0
 
     async def discover(self, site_url: str) -> str | None:
@@ -106,7 +105,9 @@ class RSSDiscoveryService:
             return rss_links[0] if rss_links else None
 
         except Exception as e:
-            logger.warning(f"Failed to discover RSS from HTML for {site_url}: {type(e).__name__}: {e}")
+            logger.warning(
+                f"Failed to discover RSS from HTML for {site_url}: {type(e).__name__}: {e}"
+            )
             return None
 
     async def _discover_from_common_paths(self, site_url: str) -> str | None:
@@ -130,7 +131,9 @@ class RSSDiscoveryService:
                         if "xml" in content_type or "rss" in content_type:
                             return test_url
                 except Exception as e:
-                    logger.debug(f"Failed to check RSS path {test_url}: {type(e).__name__}: {e}")
+                    logger.debug(
+                        f"Failed to check RSS path {test_url}: {type(e).__name__}: {e}"
+                    )
                     continue
 
         return None

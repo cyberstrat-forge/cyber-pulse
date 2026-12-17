@@ -26,6 +26,19 @@ JINA_ERROR_PATTERNS = [
     "Access Denied",
 ]
 
+# Error patterns for raw document fetches (X-Return-Format: text).
+# Raw documents (e.g. security news RSS feeds) may legitimately contain
+# strings like "403 Forbidden" or "Access Denied" in article bodies,
+# so only Jina's own warning preamble is treated as failure here.
+JINA_RAW_ERROR_PATTERNS = [
+    "Warning: Target URL returned error",
+]
+
+# Headers for fetching the original document instead of rendered markdown
+RAW_HEADERS = {
+    "X-Return-Format": "text",
+}
+
 # Redis key for distributed rate limiting
 RATE_LIMIT_KEY = "jina:rate_limit"
 RATE_LIMIT_PER_MINUTE = 20
@@ -179,7 +192,36 @@ class JinaAIClient:
         await self._rate_limiter.acquire()
         return await self._do_fetch(url)
 
-    async def _do_fetch(self, url: str) -> JinaResult:
+    async def fetch_raw(self, url: str) -> JinaResult:
+        """Fetch the original (unrendered) document via Jina AI Reader.
+
+        Uses ``X-Return-Format: text`` so callers receive the source
+        document as-is (e.g. raw RSS XML parseable by feedparser),
+        bypassing WAF/anti-bot blocks on the origin.
+
+        Error detection only checks Jina's own warning preamble:
+        raw documents may legitimately contain strings such as
+        "403 Forbidden" in their content.
+
+        Args:
+            url: The URL to fetch content from.
+
+        Returns:
+            JinaResult with raw content or error.
+        """
+        await self._rate_limiter.acquire()
+        return await self._do_fetch(
+            url,
+            headers=RAW_HEADERS,
+            error_patterns=JINA_RAW_ERROR_PATTERNS,
+        )
+
+    async def _do_fetch(
+        self,
+        url: str,
+        headers: dict[str, str] | None = None,
+        error_patterns: list[str] | None = None,
+    ) -> JinaResult:
         """Perform the actual fetch.
 
         Args:
@@ -194,11 +236,11 @@ class JinaAIClient:
             async with httpx.AsyncClient(timeout=DEFAULT_TIMEOUT) as client:
                 response = await client.get(
                     jina_url,
-                    headers=self.headers,
+                    headers=headers if headers is not None else self.headers,
                     follow_redirects=True,
                 )
 
-            return self._process_response(response)
+            return self._process_response(response, error_patterns)
 
         except httpx.TimeoutException:
             logger.warning(f"Jina AI timeout for {url}")
@@ -210,11 +252,17 @@ class JinaAIClient:
                 content="", success=False, error=f"{type(e).__name__}: {e}"
             )
 
-    def _process_response(self, response: httpx.Response) -> JinaResult:
+    def _process_response(
+        self,
+        response: httpx.Response,
+        error_patterns: list[str] | None = None,
+    ) -> JinaResult:
         """Process Jina AI response.
 
         Args:
             response: HTTP response.
+            error_patterns: Error patterns to check (defaults to
+                JINA_ERROR_PATTERNS).
 
         Returns:
             JinaResult.
@@ -227,11 +275,12 @@ class JinaAIClient:
             )
 
         content = response.text
+        patterns = error_patterns if error_patterns is not None else JINA_ERROR_PATTERNS
 
         # Check for error patterns that Jina AI may return in successful responses
         # (e.g., "Warning: Target URL returned error 403: Forbidden")
         content_lower = content.lower()
-        for pattern in JINA_ERROR_PATTERNS:
+        for pattern in patterns:
             if pattern.lower() in content_lower:
                 logger.warning(f"Jina AI returned error pattern: {pattern}")
                 return JinaResult(
