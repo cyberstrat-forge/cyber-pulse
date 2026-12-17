@@ -63,6 +63,66 @@ class TestIngestionFailureTracking:
             assert updated.consecutive_failures == 1
             assert updated.last_error_at is not None
 
+    def test_failure_writes_last_error_message(self, db_engine, db_session_no_rollback):
+        """C1: 失败时必须写入 last_error_message（diagnose 曾永远显示 null）。"""
+        from sqlalchemy.orm import Session
+
+        from cyberpulse.tasks.ingestion_tasks import ingest_source
+
+        source = Source(
+            source_id="src_errmsg01",
+            name="Err Msg Source",
+            connector_type="rss",
+            config={"feed_url": "https://example.com/feed/"},
+            status=SourceStatus.ACTIVE,
+            consecutive_failures=0,
+        )
+        db_session_no_rollback.add(source)
+        db_session_no_rollback.commit()
+
+        with patch('cyberpulse.tasks.ingestion_tasks.SessionLocal', return_value=db_session_no_rollback), \
+             patch('cyberpulse.tasks.ingestion_tasks._fetch_items') as mock_fetch:
+            mock_fetch.side_effect = ConnectorError("HTTP 403: Forbidden")
+
+            with pytest.raises(ConnectorError):
+                ingest_source("src_errmsg01")
+
+        with Session(db_engine) as new_session:
+            updated = new_session.query(Source).filter(Source.source_id == "src_errmsg01").first()
+            assert updated is not None
+            assert updated.last_error_message == "HTTP 403: Forbidden"
+
+    def test_success_clears_last_error_message(self, db_engine, db_session_no_rollback):
+        """C1 对称：成功后清除过期的 last_error_message。"""
+        from sqlalchemy.orm import Session
+
+        from cyberpulse.services.rss_connector import FetchResult
+        from cyberpulse.tasks.ingestion_tasks import ingest_source
+
+        source = Source(
+            source_id="src_errclr01",
+            name="Err Clear Source",
+            connector_type="rss",
+            config={"feed_url": "https://example.com/feed/"},
+            status=SourceStatus.ACTIVE,
+            consecutive_failures=3,
+            last_error_message="HTTP 404: Not Found",
+        )
+        db_session_no_rollback.add(source)
+        db_session_no_rollback.commit()
+
+        with patch('cyberpulse.tasks.ingestion_tasks.SessionLocal', return_value=db_session_no_rollback), \
+             patch('cyberpulse.tasks.ingestion_tasks._fetch_items') as mock_fetch:
+            mock_fetch.return_value = FetchResult(items=[], redirect_info=None)
+
+            ingest_source("src_errclr01")
+
+        with Session(db_engine) as new_session:
+            updated = new_session.query(Source).filter(Source.source_id == "src_errclr01").first()
+            assert updated is not None
+            assert updated.consecutive_failures == 0
+            assert updated.last_error_message is None
+
     def test_freezes_after_max_failures(self, db_engine, db_session_no_rollback):
         """Test that source is frozen after MAX_CONSECUTIVE_FAILURES."""
         from sqlalchemy.orm import Session

@@ -1017,7 +1017,7 @@ class TestSourceUpdateURLTrigger:
 
         # Create source
         source = Source(
-            source_id="src_test001",
+            source_id="src_00000001",
             name="Test Source",
             connector_type="rss",
             config={"feed_url": "https://old.example.com/feed"},
@@ -1028,14 +1028,14 @@ class TestSourceUpdateURLTrigger:
         try:
             # Update URL
             response = client.put(
-                "/api/v1/admin/sources/src_test001",
+                "/api/v1/admin/sources/src_00000001",
                 json={"config": {"feed_url": "https://new.example.com/feed"}},
             )
             assert response.status_code == 200
 
             # Verify job was created with URL_UPDATE trigger
             job = db_session.query(Job).filter(
-                Job.source_id == "src_test001",
+                Job.source_id == "src_00000001",
                 Job.trigger == JobTrigger.URL_UPDATE
             ).first()
             assert job is not None
@@ -1049,7 +1049,7 @@ class TestSourceUpdateURLTrigger:
 
         # Create source
         source = Source(
-            source_id="src_test002",
+            source_id="src_00000002",
             name="Test Source 2",
             connector_type="rss",
             config={"feed_url": "https://example.com/feed"},
@@ -1060,14 +1060,14 @@ class TestSourceUpdateURLTrigger:
         try:
             # Update with same URL
             response = client.put(
-                "/api/v1/admin/sources/src_test002",
+                "/api/v1/admin/sources/src_00000002",
                 json={"config": {"feed_url": "https://example.com/feed"}},
             )
             assert response.status_code == 200
 
             # Verify no job was created
             job = db_session.query(Job).filter(
-                Job.source_id == "src_test002",
+                Job.source_id == "src_00000002",
                 Job.trigger == JobTrigger.URL_UPDATE
             ).first()
             assert job is None
