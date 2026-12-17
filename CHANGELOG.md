@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.10] - 2026-12-17
+
+### Fixed
+
+- 源管理 API 契约修复——schema/脚本声明的字段不再被静默忽略（#143）
+  - `update_source` 应用 `connector_type`（CONNECTOR_REGISTRY 校验，422 对齐 tier/status 风格）、`schedule_interval`、`pending_review`、`review_reason`
+  - `needs_full_fetch` 补入 SourceCreate/SourceUpdate schema 并由 handler 应用（api.sh `--needs-full-fetch` 曾双重丢弃）
+  - URL 变更检测按类型取键：`rss→feed_url`、`web/api→base_url`、`youtube→channel_url`（曾只认 feed_url，web/youtube 改地址不触发重采）
+  - 解冻（FROZEN→ACTIVE）重置 `consecutive_failures`/`last_error_at`/`last_error_message`，残留计数不再污染 diagnose
+  - 采集失败写入 `last_error_message`（截断 255）、成功清除（该列曾零写入点，diagnose 永远 null）
+  - api 类型源补 test/validate 分发（曾误入 RSS 分支按 feed_url 处理）
+  - api.sh `update --url` 对 web/api 写 `base_url`（曾误写 feed_url 并误触发重采），`create --url` 同步覆盖 api 类型
+- upgrade 版本检测改用 `check-update.sh --json`，修复不带 `--version` 时静默退出（#142）
+  - 非 JSON 模式输出美化横幅，`LATEST_VERSION=` 不上屏 → `grep` 落空 → `set -e` 静默退出
+
 ## [1.10.9] - 2026-12-17
 
 ### Fixed
