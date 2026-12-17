@@ -87,7 +87,7 @@ uv sync
 
 ```bash
 # 测试
-uv run pytest                           # 全部测试
+uv run pytest                           # 全部测试（部署机需先设 TEST_DATABASE_URL，守卫见 tests/db_config.py）
 uv run pytest tests/test_services/ -v   # 特定目录
 
 # 代码检查
