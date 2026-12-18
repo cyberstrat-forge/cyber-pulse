@@ -143,6 +143,98 @@ class TestValidateWebSource:
         assert result.rejection_reason is not None
 
 
+    @pytest.mark.asyncio
+    async def test_listing_fetch_uses_config_user_agent(self, validator):
+        """listing 抓取必须带 config 的 user_agent（裸默认 UA 会被 403 误判）。"""
+        listing_html = '<html><body><a href="https://example.com/a">A</a></body></html>'
+        article_html = "<html><body><p>" + "x" * 2000 + "</p></body></html>"
+
+        def fake_get(url, follow_redirects=True):
+            r = MagicMock()
+            r.status_code = 200
+            r.raise_for_status = MagicMock()
+            r.url = url
+            r.text = article_html if "/a" in str(url) else listing_html
+            return r
+
+        config = {
+            "base_url": "https://example.com/",
+            "user_agent": "MyCrawler/1.0",
+        }
+        with patch("httpx.AsyncClient") as mock_cls:
+            mock_client = AsyncMock()
+            mock_client.__aenter__.return_value = mock_client
+            mock_client.__aexit__.return_value = None
+            mock_client.get.side_effect = fake_get
+            mock_cls.return_value = mock_client
+            await validator.validate_web_source(config)
+
+        # 所有请求（listing + 文章样本）都必须带 config 的 UA
+        assert mock_cls.call_count >= 1
+        for call in mock_cls.call_args_list:
+            headers = call.kwargs.get("headers") or {}
+            assert headers.get("User-Agent") == "MyCrawler/1.0"
+
+    @pytest.mark.asyncio
+    async def test_low_sample_count_always_has_reason(self, validator):
+        """样本不足 <3 但内容达标 -> is_valid=False 且 rejection_reason 非空
+        （回归：曾出现 pending_review=True 而 review_reason 为空）。"""
+        with patch.object(
+            validator, "_fetch_samples",
+            new=AsyncMock(return_value=[{"content": "x" * 600}]),
+        ):
+            result = await validator.validate_source(
+                {"feed_url": "https://example.com/feed"}
+            )
+
+        assert result.is_valid is False
+        assert result.content_type == "article"
+        assert result.rejection_reason is not None
+        assert "1" in result.rejection_reason
+
+    @pytest.mark.asyncio
+    async def test_low_completeness_always_has_reason(self, validator):
+        """完整度不足但均长达标 -> rejection_reason 非空。"""
+        with patch.object(
+            validator, "_fetch_samples",
+            new=AsyncMock(return_value=[{"content": "x" * 600}] + [{"content": "y" * 10}] * 5),
+        ):
+            result = await validator.validate_source(
+                {"feed_url": "https://example.com/feed"}
+            )
+
+        assert result.is_valid is False
+        assert result.rejection_reason is not None
+
+    @pytest.mark.asyncio
+    async def test_rss_fetch_uses_browser_headers(self, validator):
+        """RSS 样本抓取必须带浏览器头（与 rss_connector 行为一致）。"""
+        feed_xml = b"""<?xml version="1.0"?><rss version="2.0"><channel>
+        <title>T</title>
+        <item><title>A</title><description>""" + b"z" * 600 + b"""</description></item>
+        </channel></rss>"""
+
+        def fake_get(url, follow_redirects=True):
+            r = MagicMock()
+            r.status_code = 200
+            r.raise_for_status = MagicMock()
+            r.url = url
+            r.content = feed_xml
+            return r
+
+        with patch("httpx.AsyncClient") as mock_cls:
+            mock_client = AsyncMock()
+            mock_client.__aenter__.return_value = mock_client
+            mock_client.__aexit__.return_value = None
+            mock_client.get.side_effect = fake_get
+            mock_cls.return_value = mock_client
+            samples = await validator._fetch_samples("https://example.com/feed")
+
+        assert len(samples) == 1
+        headers = mock_cls.call_args.kwargs.get("headers") or {}
+        assert "Mozilla" in headers.get("User-Agent", "")
+
+
 class TestSourceQualityValidator:
     """Test cases for SourceQualityValidator."""
 
