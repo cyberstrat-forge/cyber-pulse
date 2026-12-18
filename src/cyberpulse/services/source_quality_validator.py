@@ -8,6 +8,7 @@ import feedparser
 import httpx
 
 from .base import SSRFError, validate_url_for_ssrf
+from .http_headers import get_browser_headers
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,18 @@ class SourceQualityValidator:
             and analysis["avg_completeness"] >= self.MIN_AVG_COMPLETENESS
             and analysis["avg_content_length"] >= self.MIN_AVG_CONTENT_LENGTH
         )
+
+        # 兜底：is_valid=False 必须给出原因。样本不足/完整度不足时内容类型
+        # 仍可能是 article（rejection_reason 为 None），会导致
+        # pending_review=True 但 review_reason 为空的不可解释状态。
+        if not is_valid and rejection_reason is None:
+            if len(samples) < self.MIN_SAMPLE_ITEMS:
+                rejection_reason = (
+                    f"Only {len(samples)} sample item(s) found, "
+                    f"minimum {self.MIN_SAMPLE_ITEMS} required"
+                )
+            else:
+                rejection_reason = "Sample completeness below threshold"
 
         return SourceValidationResult(
             is_valid=is_valid,
@@ -191,6 +204,11 @@ class SourceQualityValidator:
             and analysis["avg_content_length"] >= self.MIN_AVG_CONTENT_LENGTH
         )
 
+        # 兜底：is_valid=False 必须给出原因（完整度不足时 content_type
+        # 仍为 article，rejection_reason 会是 None）
+        if not is_valid and rejection_reason is None:
+            rejection_reason = "Sample completeness below threshold"
+
         return SourceValidationResult(
             is_valid=is_valid,
             content_type=content_type,
@@ -216,9 +234,15 @@ class SourceQualityValidator:
 
         connector = WebScraperConnector(source_config)
 
+        # 与采集器使用同一套 headers（含 config 的 user_agent）：
+        # 裸 httpx 默认 UA 会被部分站点 403，导致验证误判而采集正常
+        headers = connector._build_headers()
+
         # 抓 listing
         try:
-            async with httpx.AsyncClient(timeout=self.REQUEST_TIMEOUT) as client:
+            async with httpx.AsyncClient(
+                timeout=self.REQUEST_TIMEOUT, headers=headers
+            ) as client:
                 response = await client.get(base_url, follow_redirects=True)
                 final_url = str(response.url)
                 if final_url != base_url:
@@ -244,7 +268,9 @@ class SourceQualityValidator:
         samples: list[dict[str, Any]] = []
         for url in links[: self.MAX_SAMPLE_ITEMS]:
             try:
-                async with httpx.AsyncClient(timeout=self.REQUEST_TIMEOUT) as client:
+                async with httpx.AsyncClient(
+                    timeout=self.REQUEST_TIMEOUT, headers=headers
+                ) as client:
                     response = await client.get(url, follow_redirects=True)
                     response.raise_for_status()
                     article_html = response.text
@@ -277,7 +303,10 @@ class SourceQualityValidator:
             return []
 
         try:
-            async with httpx.AsyncClient(timeout=self.REQUEST_TIMEOUT) as client:
+            # 与 rss_connector 一致使用浏览器头，避免验证与采集行为不一致
+            async with httpx.AsyncClient(
+                timeout=self.REQUEST_TIMEOUT, headers=get_browser_headers()
+            ) as client:
                 response = await client.get(feed_url, follow_redirects=True)
 
                 # SSRF protection: validate final URL after redirects
