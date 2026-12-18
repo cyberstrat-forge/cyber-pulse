@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.11] - 2026-12-18
+
+### Fixed
+
+- 源质量验证与采集请求头不一致导致误判 + 拒绝原因缺失（#146）
+  - `_fetch_web_samples` 抓 listing/文章样本改用 `connector._build_headers()`（含 config `user_agent`），RSS `_fetch_samples` 改用 `get_browser_headers()`：验证与采集同一套请求头。此前验证器用裸 httpx 默认 UA，部分站点 403 → 判 empty → 误置 pending_review 而采集一直正常（生产案例：Torq Blog，torq.io 默认 UA 403 / Mozilla UA 200）
+  - 样本不足（< `MIN_SAMPLE_ITEMS`）或完整度不足时 `content_type` 仍可能是 article，`rejection_reason` 为 None → `pending_review=True` 而 `review_reason` 为空的不可解释状态；两分支补兜底，`is_valid=False` 必给出原因（生产案例：le1xia0）
+  - `MIN_SAMPLE_ITEMS=3` 保持不变（web 分支 ≥1 是设计文档明确的例外，RSS 低频源保留人工审核门槛）
+
 ## [1.10.10] - 2026-12-17
 
 ### Fixed
